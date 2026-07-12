@@ -2992,7 +2992,11 @@ function closePreviewWatchers() {
 }
 
 async function waitForHermes(baseUrl, token) {
-  const deadline = Date.now() + 45_000
+  // A cold backend boot (plugin discovery + route mounting at import time)
+  // takes 45-60s on this class of hardware; a 45s deadline made first-boot
+  // readiness a coin flip and produced abandoned backend processes on every
+  // lost race (2026-07-12 cascade). Wait long enough to always win.
+  const deadline = Date.now() + 180_000
   let lastError = null
 
   while (Date.now() < deadline) {
