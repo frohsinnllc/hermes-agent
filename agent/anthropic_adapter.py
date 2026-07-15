@@ -1286,18 +1286,33 @@ def run_hermes_oauth_login_pure() -> Optional[Dict[str, Any]]:
             "code_verifier": verifier,
         }).encode()
 
-        req = urllib.request.Request(
+        # Same endpoint fallback as refresh_anthropic_oauth_pure: codes minted
+        # via claude.ai are only redeemable at platform.claude.com since the
+        # console→platform migration; the legacy URL 404s for them.
+        token_endpoints = [
+            "https://platform.claude.com/v1/oauth/token",
             _OAUTH_TOKEN_URL,
-            data=exchange_data,
-            headers={
-                "Content-Type": "application/json",
-                "User-Agent": f"claude-cli/{_get_claude_code_version()} (external, cli)",
-            },
-            method="POST",
-        )
-
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            result = json.loads(resp.read().decode())
+        ]
+        result = None
+        last_exchange_error: Optional[Exception] = None
+        for endpoint in token_endpoints:
+            req = urllib.request.Request(
+                endpoint,
+                data=exchange_data,
+                headers={
+                    "Content-Type": "application/json",
+                    "User-Agent": f"claude-cli/{_get_claude_code_version()} (external, cli)",
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    result = json.loads(resp.read().decode())
+                break
+            except Exception as exc:
+                last_exchange_error = exc
+        if result is None:
+            raise last_exchange_error or RuntimeError("no token endpoint reachable")
     except Exception as e:
         print(f"Token exchange failed: {e}")
         return None
