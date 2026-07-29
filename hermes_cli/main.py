@@ -1320,6 +1320,76 @@ def _termux_workspace_install_context(
     return ws_root, tuple(workspace_args)
 
 
+def _lock_scope_for_workspace(
+    packages: dict, ws_root: Path, target: Path
+) -> dict:
+    """Restrict a lockfile ``packages`` map to what *target*'s install covers.
+
+    Returns the entries reachable from the *target* workspace importer (plus its
+    own nested workspace members, e.g. ``ui-tui/packages/hermes-ink``) following
+    npm's resolution rules: a dependency ``foo`` of the package at ``a/b``
+    resolves to the first of ``a/b/node_modules/foo``, ``a/node_modules/foo``,
+    ``node_modules/foo`` that the lockfile knows.
+
+    ``devDependencies`` count for the workspace importers themselves (npm
+    installs those) but not for transitives.  When the lockfile has no importer
+    entry for *target* — standalone layouts, and the synthetic locks used in
+    tests — the map is returned unchanged so the caller keeps its previous,
+    stricter behaviour rather than silently checking nothing.
+    """
+    try:
+        rel = target.resolve().relative_to(ws_root.resolve()).as_posix()
+    except ValueError:
+        return packages
+    if rel == ".":
+        return packages
+
+    roots = [rel] + [
+        name
+        for name in packages
+        if name.startswith(f"{rel}/") and "/node_modules/" not in name
+    ]
+    if not any(name in packages for name in roots):
+        return packages
+
+    def resolve(importer: str, dep: str) -> str | None:
+        parts = importer.split("/") if importer else []
+        while True:
+            candidate = "/".join([*parts, "node_modules", dep])
+            if candidate in packages:
+                return candidate
+            if not parts:
+                return None
+            parts.pop()
+
+    scoped: dict = {}
+    root_set = set(roots)
+    stack = list(roots)
+    while stack:
+        name = stack.pop()
+        if name in scoped:
+            continue
+        pkg = packages.get(name)
+        if not isinstance(pkg, dict):
+            continue
+        scoped[name] = pkg
+
+        fields = ["dependencies", "optionalDependencies"]
+        if name in roots:
+            fields.append("devDependencies")
+        for field in fields:
+            for dep in pkg.get(field) or {}:
+                resolved = resolve(name, dep)
+                if resolved is not None:
+                    stack.append(resolved)
+
+    # The workspace importers are sources, not installed artefacts: npm links
+    # them rather than unpacking them into node_modules, so they have no
+    # meaningful counterpart in the hidden lock.  They seed the walk; they must
+    # not be compared.
+    return {name: pkg for name, pkg in scoped.items() if name not in root_set}
+
+
 def _tui_need_npm_install(root: Path) -> bool:
     """True when @hermes/ink is missing or node_modules is behind package-lock.json.
 
@@ -1380,6 +1450,16 @@ def _tui_need_npm_install(root: Path) -> bool:
 
     def comparable(pkg: dict) -> dict:
         return {k: v for k, v in pkg.items() if k not in _NPM_LOCK_RUNTIME_KEYS}
+
+    # Only compare what we actually install.  The launcher installs
+    # ``--workspace ui-tui`` (see the npm call below) so sibling workspaces —
+    # apps/desktop above all, deliberately excluded because of Electron +
+    # node-pty, #38772 — are *expected* to be absent from the hidden lock.
+    # Comparing against the full root lockfile made this check unsatisfiable:
+    # it returned True on every launch, so `npm install` ran every single time
+    # the TUI started.  From the dashboard that install happens inside the PTY
+    # WebSocket handler and blocks the event loop, wedging the whole web UI.
+    wanted = _lock_scope_for_workspace(wanted, ws_root, root)
 
     for name, pkg in wanted.items():
         if not name:

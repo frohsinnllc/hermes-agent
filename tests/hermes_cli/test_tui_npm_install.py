@@ -1,5 +1,6 @@
 """_tui_need_npm_install: auto npm when node_modules is behind the lockfile."""
 
+import json
 import os
 import types
 from pathlib import Path
@@ -95,6 +96,74 @@ def test_install_when_version_differs_even_with_peer_drop(tmp_path: Path, main_m
         '{"packages":{"node_modules/foo":{"version":"1.0.0","dev":true}}}'
     )
     assert main_mod._tui_need_npm_install(tmp_path) is True
+
+
+def test_no_install_when_only_other_workspace_packages_missing(
+    tmp_path: Path, main_mod
+) -> None:
+    """Deps of workspaces we deliberately never install must not force a reinstall.
+
+    The launcher installs ``--workspace ui-tui`` only, precisely to avoid
+    resolving ``apps/desktop`` (Electron + node-pty, see #38772).  So
+    ``apps/desktop`` and everything reachable only from it is *expected* to be
+    absent from the hidden lock.  Comparing against the whole root lockfile
+    made the check unsatisfiable: it returned True forever, so every single
+    TUI launch re-ran ``npm install``.  In the dashboard that install runs
+    inside the PTY WebSocket handler and blocks the event loop, which wedges
+    the whole web UI — the chat never gets a terminal and typing does nothing.
+    """
+    tui = tmp_path / "ui-tui"
+    tui.mkdir()
+    (tui / "package.json").write_text("{}")
+    _touch_ink(tmp_path)
+    (tmp_path / "package-lock.json").write_text(json.dumps({"packages": {
+        "ui-tui": {"dependencies": {"ink": "^5.0.0"}},
+        "node_modules/ink": {"version": "5.0.0"},
+        "apps/desktop": {"dependencies": {"electron": "^30.0.0"}},
+        "node_modules/electron": {"version": "30.0.0"},
+    }}))
+    (tmp_path / "node_modules" / ".package-lock.json").write_text(json.dumps({"packages": {
+        "node_modules/ink": {"version": "5.0.0"},
+    }}))
+
+    assert main_mod._tui_need_npm_install(tui) is False
+
+
+def test_install_when_tui_own_dependency_missing(tmp_path: Path, main_mod) -> None:
+    """Scoping the check to the ui-tui closure must not mask a real gap."""
+    tui = tmp_path / "ui-tui"
+    tui.mkdir()
+    (tui / "package.json").write_text("{}")
+    _touch_ink(tmp_path)
+    (tmp_path / "package-lock.json").write_text(json.dumps({"packages": {
+        "ui-tui": {"dependencies": {"ink": "^5.0.0"}},
+        "node_modules/ink": {"version": "5.0.0"},
+        "apps/desktop": {"dependencies": {"electron": "^30.0.0"}},
+        "node_modules/electron": {"version": "30.0.0"},
+    }}))
+    (tmp_path / "node_modules" / ".package-lock.json").write_text(json.dumps({"packages": {}}))
+
+    assert main_mod._tui_need_npm_install(tui) is True
+
+
+def test_install_when_transitive_of_tui_dependency_missing(
+    tmp_path: Path, main_mod
+) -> None:
+    """The closure must follow transitives, not just direct deps."""
+    tui = tmp_path / "ui-tui"
+    tui.mkdir()
+    (tui / "package.json").write_text("{}")
+    _touch_ink(tmp_path)
+    (tmp_path / "package-lock.json").write_text(json.dumps({"packages": {
+        "ui-tui": {"dependencies": {"ink": "^5.0.0"}},
+        "node_modules/ink": {"version": "5.0.0", "dependencies": {"chalk": "^5.0.0"}},
+        "node_modules/chalk": {"version": "5.0.0"},
+    }}))
+    (tmp_path / "node_modules" / ".package-lock.json").write_text(json.dumps({"packages": {
+        "node_modules/ink": {"version": "5.0.0", "dependencies": {"chalk": "^5.0.0"}},
+    }}))
+
+    assert main_mod._tui_need_npm_install(tui) is True
 
 
 def test_no_install_when_lock_older_than_marker(tmp_path: Path, main_mod) -> None:
