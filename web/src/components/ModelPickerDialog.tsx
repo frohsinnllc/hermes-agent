@@ -38,6 +38,7 @@ interface ModelOptionProvider {
   models?: string[];
   total_models?: number;
   is_current?: boolean;
+  authenticated?: boolean;
   warning?: string;
 }
 
@@ -385,6 +386,15 @@ function ProviderColumn({
               <div className="text-xs text-text-secondary font-mono truncate">
                 {p.slug} · {p.total_models ?? p.models?.length ?? 0} models
               </div>
+              {p.authenticated === false && (
+                // Without this the row is indistinguishable from a signed-in
+                // provider that happens to list no models — the user picks it,
+                // gets an empty model column, and has no idea a re-login is
+                // what's missing.
+                <div className="text-xs text-warning truncate">
+                  {p.warning || "not signed in"}
+                </div>
+              )}
             </div>
           </ListItem>
         );

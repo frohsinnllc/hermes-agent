@@ -1173,6 +1173,38 @@ def prewarm_picker_cache_async() -> Optional["_threading.Thread"]:
     return t
 
 
+# Keys under ``auth.json`` → ``providers.<slug>`` that carry actual credential
+# material.  Everything else in a provider state (``auth_mode``,
+# ``last_refresh``, ``last_auth_error``, ``label``, …) is bookkeeping that
+# survives a logout.  OAuth providers nest theirs under ``tokens``
+# (openai-codex, xai-oauth), others store them flat (nous, api-key providers).
+_AUTH_STATE_CREDENTIAL_KEYS = (
+    "access_token",
+    "refresh_token",
+    "api_key",
+    "agent_key",
+    "id_token",
+    "token",
+)
+
+
+def _auth_state_has_token_material(state: object) -> bool:
+    """True when an auth-store provider entry holds a usable-looking secret.
+
+    Used to tell a logged-in provider from the husk a failed refresh leaves
+    behind (``{"tokens": {}, "last_auth_error": {...}}``).  Conservative by
+    design: any non-empty credential-shaped value counts, so a provider that
+    really is authenticated never gets hidden from the picker.
+    """
+    if not isinstance(state, dict):
+        return False
+    for key in _AUTH_STATE_CREDENTIAL_KEYS:
+        value = state.get(key)
+        if isinstance(value, str) and value.strip():
+            return True
+    return _auth_state_has_token_material(state.get("tokens"))
+
+
 def list_authenticated_providers(
     current_provider: str = "",
     current_base_url: str = "",
@@ -1460,7 +1492,17 @@ def list_authenticated_providers(
                 from hermes_cli.auth import _load_auth_store
                 store = _load_auth_store()
                 providers_store = store.get("providers", {})
-                if store and (pid in providers_store or hermes_slug in providers_store):
+                # Presence of the key alone is NOT proof of credentials.  A
+                # terminal refresh failure (e.g. Codex `refresh_token_reused`)
+                # leaves the entry behind as bookkeeping — empty `tokens` plus
+                # a `last_auth_error`.  Counting that husk marks the provider
+                # authenticated in every picker, so the GUI offers its models
+                # while the runtime fails with "missing access_token" and the
+                # re-login affordance stays hidden.
+                if store and any(
+                    _auth_state_has_token_material(providers_store.get(_key))
+                    for _key in (pid, hermes_slug)
+                ):
                     has_creds = True
             except Exception as exc:
                 logger.debug("Auth store check failed for %s: %s", pid, exc)
@@ -1602,7 +1644,11 @@ def list_authenticated_providers(
                 from hermes_cli.auth import _load_auth_store
                 _cp_store = _load_auth_store()
                 _cp_providers_store = _cp_store.get("providers", {})
-                if _cp_store and _cp.slug in _cp_providers_store:
+                # Same rule as section 2: a leftover entry without token
+                # material means "logged out", not "authenticated".
+                if _cp_store and _auth_state_has_token_material(
+                    _cp_providers_store.get(_cp.slug)
+                ):
                     _cp_has_creds = True
             except Exception:
                 pass

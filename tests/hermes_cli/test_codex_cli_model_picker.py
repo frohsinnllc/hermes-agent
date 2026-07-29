@@ -161,6 +161,114 @@ def test_claude_code_file_detected_by_model_picker(claude_code_only_env):
     assert anthropic["total_models"] > 0
 
 
+def test_no_codex_when_auth_entry_has_no_token_material(tmp_path, monkeypatch):
+    """A logged-out provider entry must not read as authenticated.
+
+    After a terminal refresh failure (``refresh_token_reused``) Hermes keeps
+    ``providers.openai-codex`` around as bookkeeping — empty ``tokens`` plus a
+    ``last_auth_error`` marked ``relogin_required``. Presence of that husk must
+    not count as credentials: the picker would advertise gpt-5.5 as an
+    authenticated choice while every request dies with "Codex auth is missing
+    access_token", and the GUI would hide the re-login affordance that the
+    canonical skeleton row provides.
+    """
+    hermes_home = tmp_path / ".hermes"
+    hermes_home.mkdir()
+
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no_codex"))
+
+    (hermes_home / "auth.json").write_text(json.dumps({
+        "version": 2,
+        "providers": {
+            "openai-codex": {
+                "tokens": {},
+                "auth_mode": "chatgpt",
+                "last_refresh": "2026-07-10T02:38:34.893510Z",
+                "last_auth_error": {
+                    "provider": "openai-codex",
+                    "code": "refresh_token_reused",
+                    "relogin_required": True,
+                },
+            }
+        },
+    }))
+
+    for var in [
+        "OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+        "NOUS_API_KEY", "DEEPSEEK_API_KEY", "COPILOT_GITHUB_TOKEN",
+        "GH_TOKEN", "GEMINI_API_KEY",
+    ]:
+        monkeypatch.delenv(var, raising=False)
+
+    from hermes_cli.model_switch import list_authenticated_providers
+
+    providers = list_authenticated_providers(
+        current_provider="openai-codex",
+        current_model="gpt-5.5",
+        max_models=10,
+    )
+    slugs = [p["slug"] for p in providers]
+    assert "openai-codex" not in slugs, (
+        "openai-codex must not be listed as authenticated when its auth entry "
+        f"carries no token material: {slugs}"
+    )
+
+
+def test_husk_auth_entry_renders_as_unauthenticated_picker_row(tmp_path, monkeypatch):
+    """The GUI picker payload must mark the husk provider ``authenticated=False``.
+
+    ``/api/model/options`` feeds ModelPickerDialog. The row has to stay visible
+    (so the user can re-authenticate) but carry the setup hint instead of a
+    curated model list.
+    """
+    hermes_home = tmp_path / ".hermes"
+    hermes_home.mkdir()
+
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no_codex"))
+
+    (hermes_home / "auth.json").write_text(json.dumps({
+        "version": 2,
+        "providers": {
+            "openai-codex": {
+                "tokens": {},
+                "last_auth_error": {"relogin_required": True},
+            }
+        },
+    }))
+
+    for var in [
+        "OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+        "NOUS_API_KEY", "DEEPSEEK_API_KEY", "COPILOT_GITHUB_TOKEN",
+        "GH_TOKEN", "GEMINI_API_KEY",
+    ]:
+        monkeypatch.delenv(var, raising=False)
+
+    from hermes_cli.inventory import build_models_payload, ConfigContext
+
+    payload = build_models_payload(
+        ConfigContext(
+            current_provider="openai-codex",
+            current_model="gpt-5.5",
+            current_base_url="",
+            user_providers={},
+            custom_providers=[],
+        ),
+        include_unconfigured=True,
+        picker_hints=True,
+        max_models=10,
+    )
+
+    codex = next(
+        row for row in payload["providers"] if row["slug"] == "openai-codex"
+    )
+    assert codex["authenticated"] is False
+    assert codex["models"] == []
+    assert codex["is_current"] is True
+    assert codex.get("warning")
+
+
 def test_no_codex_when_no_credentials(tmp_path, monkeypatch):
     """openai-codex should NOT appear when no credentials exist anywhere."""
     hermes_home = tmp_path / ".hermes"

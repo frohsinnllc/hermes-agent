@@ -1741,6 +1741,7 @@ export interface ModelOptionProvider {
   is_current?: boolean;
   is_user_defined?: boolean;
   source?: string;
+  authenticated?: boolean;
   warning?: string;
 }
 
